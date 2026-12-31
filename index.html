@@ -90,6 +90,7 @@
     <div id="navUser" class="hidden">
       <span id="userBadge"></span>
       <button id="roleSwitchBtn" class="warn hidden" style="margin-left:10px" onclick="toggleAdminStudentView()">Preview Student Mode</button>
+      <button class="outline" style="margin-left:10px; background:#fff;" onclick="doChangePassword()">Change Password</button>
       <button class="secondary" style="margin-left:10px" onclick="logout()">Logout</button>
     </div>
   </header>
@@ -107,7 +108,10 @@
           <div><label>Username or Unique Student ID</label><input id="loginUser" placeholder="e.g. TN26-CS-0001 or admin" /></div>
           <div><label>Password</label><input id="loginPass" type="password" /></div>
         </div>
-        <button style="margin-top:14px" onclick="doLogin()">Sign In</button>
+        <div style="display:flex; gap:10px; margin-top:14px; flex-wrap:wrap;">
+          <button onclick="doLogin()">Sign In</button>
+          <button class="outline" onclick="doForgotPassword()">Forgot Password?</button>
+        </div>
       </div>
       <div id="registerBox" class="hidden">
         <h3>One-Time Student Registration</h3>
@@ -197,6 +201,13 @@
         </table>
       </div>
 
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <h3 style="margin:0;">Interactive Q&amp;A vs. Live Exam Performance Link</h3>
+          <button class="outline" onclick="loadInterlinkedReport('student')">Refresh Inter-Linked Report</button>
+        </div>
+        <div id="stInterlinkedWrap" style="margin-top:12px; font-size:13px; color:#475569;">Click Refresh to load your Interactive vs. Live Exam comparison.</div>
+      </div>
       <div class="card">
         <h3>Recent Attempt History</h3>
         <table>
@@ -289,6 +300,18 @@
         </div>
       </div>
       <div class="card">
+        <h3>System Controls, Health, Backup &amp; Exports</h3>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+          <button class="outline" onclick="runHealthCheck()">1-Click Health Check</button>
+          <button class="outline" onclick="showDeviceStats()">Device Stats (Desktop/Mobile)</button>
+          <button class="success" onclick="exportStudentsCsv()">Export Students CSV</button>
+          <button class="warn" onclick="generatePrintablePaper(false)">Print Question Paper</button>
+          <button class="secondary" onclick="generatePrintablePaper(true)">Print Paper + Key</button>
+        </div>
+        <div id="adminFlagBar" style="display:flex; gap:10px; flex-wrap:wrap;"></div>
+        <div id="adminDiagOut" style="margin-top:10px; font-size:13px; color:#334155;"></div>
+      </div>
+      <div class="card">
         <h3>Add Single Question (Supports LaTeX & Diagram URL)</h3>
         <div class="grid-2">
           <div><label>Exam Type</label><select id="sqExam"><option>TN12</option><option>JEE</option><option>NEET</option></select></div>
@@ -312,6 +335,16 @@
           <thead><tr><th>Exam Pattern</th><th>Subject</th><th>Questions Available</th></tr></thead>
           <tbody id="adSubjectBody"></tbody>
         </table>
+      </div>
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <h3 style="margin:0;">Complete Interactive vs. Live Exam Report (All Students &amp; Roles)</h3>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button onclick="loadInterlinkedReport('admin')">Load Full Inter-Linked Report</button>
+            <button class="success" onclick="exportInterlinkedCsv()">Export Report CSV</button>
+          </div>
+        </div>
+        <div id="adInterlinkedWrap" style="margin-top:12px; font-size:13px; color:#475569;">Click "Load Full Inter-Linked Report" to view role-wise and student-wise Interactive vs. Live Exam metrics.</div>
       </div>
       <div class="card">
         <h3>Registered Students Directory &amp; Live Metrics</h3>
@@ -384,7 +417,7 @@
   let proctorGraceTimer = null;
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) { clearTimeout(proctorGraceTimer); proctorGraceTimer = null; return; }
-    if (!examActive) return;
+    if (!examActive || portalConfig.strict_proctoring === false) return;
     proctorGraceTimer = setTimeout(() => {
       if (!examActive || !document.hidden) return;
       tabWarnings++;
@@ -531,7 +564,7 @@
     const allowedSubjects = (currentUser.role === 'ADMIN') ? null : (STREAM_SUBJECTS[currentUser.streamGroup] || null);
     const data = await apiCall({ action: 'getQuestions', studentId: currentUser.studentId, examType, subject, includeLocked, allowedSubjects });
     if (!data.questions.length) return alert('No unlocked questions left. Unlock locked questions to reattempt.');
-    activeQuestions = data.questions; currentIdx = 0; answers = {}; perQuestionSec = {}; tabWarnings = 0; examActive = true;
+    activeQuestions = data.questions; currentIdx = 0; answers = {}; checkedResults = {}; perQuestionSec = {}; tabWarnings = 0; examActive = true;
     document.getElementById('proctorBanner').classList.add('hidden');
     document.getElementById('checkAnsBtn').classList.toggle('hidden', testMode !== 'interactive');
     activeQuestions.forEach(q => { perQuestionSec[q.questionId] = 0; });
@@ -572,17 +605,24 @@
 
     const optDiv = document.getElementById('qOptions');
     optDiv.innerHTML = q.questionType === 'NUMERICAL'
-      ? `<input type="number" step="any" placeholder="Enter numerical answer" value="${answers[q.questionId]||''}" oninput="answers['${q.questionId}']=this.value; renderPalette();" />`
+      ? `<input type="number" step="any" placeholder="Enter numerical answer" value="${answers[q.questionId]||''}" oninput="answers['${q.questionId}']=this.value; saveDraftNow(); renderPalette();" />`
       : ['A','B','C','D'].map(k => `<div class="option-row ${answers[q.questionId]===k?'selected':''}" onclick="selectOpt('${q.questionId}','${k}')"><strong>${k}.</strong> <span>${q.options[k]}</span></div>`).join('');
-    document.getElementById('liveFeedback').classList.add('hidden');
+    if (checkedResults[q.questionId]) showFeedbackBox(checkedResults[q.questionId].sel, checkedResults[q.questionId].r);
+    else document.getElementById('liveFeedback').classList.add('hidden');
     renderMathInContainer('questionStage'); renderPalette();
   }
 
-  async function checkCurrentAnswer() {
-    const q = activeQuestions[currentIdx];
-    const sel = String(answers[q.questionId] || '').trim().toUpperCase();
-    if (!sel) return alert('Select or enter an answer first.');
-    const r = await apiCall({ action: 'checkAnswer', questionId: q.questionId, selectedAnswer: sel });
+  let checkedResults = {};
+
+  function saveDraftNow() {
+    if (!examActive || !currentUser) return;
+    localStorage.setItem('exam_draft_' + currentUser.studentId, JSON.stringify({
+      examType: document.getElementById('examMode').value, subject: document.getElementById('examSubject').value,
+      testMode, activeQuestions, answers, checkedResults, perQuestionSec, examSecondsLeft, currentIdx
+    }));
+  }
+
+  function showFeedbackBox(sel, r) {
     const fb = document.getElementById('liveFeedback');
     fb.style.borderLeft = r.isCorrect ? '4px solid var(--success)' : '4px solid var(--danger)';
     fb.style.background = r.isCorrect ? '#dcfce7' : '#fee2e2';
@@ -595,7 +635,26 @@
     renderMathInContainer('liveFeedback');
   }
 
-  function selectOpt(qid, opt) { answers[qid] = opt; renderQuestion(); }
+  async function checkCurrentAnswer() {
+    const q = activeQuestions[currentIdx];
+    const sel = String(answers[q.questionId] || '').trim().toUpperCase();
+    if (!sel) return alert('Select or enter an answer first.');
+    saveDraftNow();
+    const fb = document.getElementById('liveFeedback');
+    try {
+      const r = await apiCall({ action: 'checkAnswer', questionId: q.questionId, selectedAnswer: sel });
+      checkedResults[q.questionId] = { sel, r };
+      saveDraftNow();
+      showFeedbackBox(sel, r);
+    } catch (err) {
+      fb.style.borderLeft = '4px solid var(--warn)';
+      fb.style.background = '#fef3c7';
+      fb.innerHTML = `<strong>Offline / Weak Signal:</strong> Your answer (<strong>${sel}</strong>) is saved safely on this device. You can continue to the next question or tap <strong>Check Answer</strong> again once signal returns.`;
+      fb.classList.remove('hidden');
+    }
+  }
+
+  function selectOpt(qid, opt) { answers[qid] = opt; saveDraftNow(); renderQuestion(); }
   function navQuestion(d) { const n = currentIdx + d; if (n >= 0 && n < activeQuestions.length) { currentIdx = n; renderQuestion(); } }
   function renderPalette() {
     document.getElementById('qPalette').innerHTML = activeQuestions.map((q, i) =>
@@ -603,7 +662,7 @@
   }
 
   async function submitExam(isAutoSubmit) {
-    if (!examActive) return;
+    if (!examActive || portalConfig.strict_proctoring === false) return;
     examActive = false; clearInterval(timerInterval);
     const examType = document.getElementById('examMode').value, subject = document.getElementById('examSubject').value;
     const totalTimeSec = 10800 - examSecondsLeft;
@@ -611,7 +670,7 @@
       questionId: q.questionId, selectedAnswer: answers[q.questionId] || '',
       timeTakenSec: perQuestionSec[q.questionId] || 0, retestCount: q.retestCount || 0
     }));
-    const res = await apiCall({ action: 'submitAttempt', studentId: currentUser.studentId, examType, subject, responses, totalTimeSec, tabWarnings });
+    const res = await apiCall({ action: 'submitAttempt', studentId: currentUser.studentId, examType, subject, responses, totalTimeSec, tabWarnings, testMode, allocatedTimeSec: 10800 });
     showReviewScreen(res, examType, subject, totalTimeSec, isAutoSubmit);
   }
 
@@ -642,6 +701,7 @@
         <div style="font-weight:600; margin-bottom:6px;">${item.q.text}</div>
         <div class="ans-compare"><div><strong>Your Answer:</strong> ${fmtAns(item.q, item.sel)}</div><div><strong>Correct Answer:</strong> ${fmtAns(item.q, item.key)}</div></div>
         ${item.q.explanation ? `<div class="exp-box"><strong>Explanation:</strong> ${item.q.explanation}</div>` : ''}
+        <button class="outline no-print" style="margin-top:8px; padding:4px 10px; font-size:12px;" onclick="reportQuestionIssue('${item.q.questionId}')">Report Error / Doubt</button>
       </div>`).join('');
     renderMathInContainer('reviewView');
   }
@@ -709,6 +769,262 @@
     }]});
     alert('Question saved!'); loadAdminDashboard();
   }
-</script>
+let portalConfig = { registration_open: true, interactive_qa_enabled: true, strict_proctoring: true };
+  let lastAdminData = null, idleTimer = null;
+
+  function getDeviceMeta() {
+    const ua = navigator.userAgent || '';
+    const device = /iPad|Tablet/i.test(ua) ? 'Tablet' : (/Mobile|Android|iPhone/i.test(ua) ? 'Mobile' : 'Desktop');
+    const os = /Windows/i.test(ua) ? 'Windows' : (/Android/i.test(ua) ? 'Android' : (/iPhone|iPad/i.test(ua) ? 'iOS' : 'Other'));
+    const browser = /Edg/i.test(ua) ? 'Edge' : (/Chrome/i.test(ua) ? 'Chrome' : (/Safari/i.test(ua) ? 'Safari' : 'Other'));
+    return { device, os, browser };
+  }
+
+  // Override doLogin to send deviceMeta, handle Single-Device Lock & render Feature Flags
+  const _origDoLogin = doLogin;
+  doLogin = async function (forceLogin = false) {
+    const btn = document.querySelector('#loginBox button');
+    btn.disabled = true; btn.textContent = 'Signing in...';
+    try {
+      const res = await apiCall({
+        action: 'login', username: document.getElementById('loginUser').value,
+        password: document.getElementById('loginPass').value, deviceMeta: getDeviceMeta(), forceLogin
+      });
+      if (res.sessionConflict) {
+        if (confirm('This account is already logged in on another device. Close the old session and sign in here?')) return doLogin(true);
+        return;
+      }
+      currentUser = res;
+      if (res.config) portalConfig = res.config;
+      document.getElementById('authView').classList.add('hidden');
+      document.getElementById('navUser').classList.remove('hidden');
+      document.getElementById('userBadge').textContent = `${currentUser.fullName} (${currentUser.studentId})`;
+      if (currentUser.role === 'ADMIN') {
+        lastAdminData = currentUser.metrics;
+        document.getElementById('roleSwitchBtn').classList.remove('hidden');
+        document.getElementById('adminView').classList.remove('hidden');
+        renderAdminMetrics(currentUser.metrics);
+        renderAdminFlags();
+      } else {
+        document.getElementById('studentView').classList.remove('hidden');
+        renderStudentMetrics(currentUser.metrics);
+        flushOfflineQueue();
+        restoreExamDraftIfAny();
+      }
+      resetIdleTimer();
+    } catch (e) { alert(e.message); }
+    finally { btn.disabled = false; btn.textContent = 'Sign In'; }
+  };
+
+  // In-Exam Auto-Save & Crash Recovery
+  setInterval(() => { saveDraftNow(); }, 5000);
+
+  function restoreExamDraftIfAny() {
+    const raw = localStorage.getItem('exam_draft_' + currentUser.studentId);
+    if (!raw || !confirm('An unfinished exam was found from your last session. Resume it now?')) return;
+    const d = JSON.parse(raw);
+    activeQuestions = d.activeQuestions; answers = d.answers; checkedResults = d.checkedResults || {}; perQuestionSec = d.perQuestionSec;
+    examSecondsLeft = d.examSecondsLeft; currentIdx = d.currentIdx; testMode = d.testMode; examActive = true;
+    document.getElementById('checkAnsBtn').classList.toggle('hidden', testMode !== 'interactive');
+    document.getElementById('studentView').classList.add('hidden');
+    document.getElementById('examView').classList.remove('hidden');
+    renderQuestion();
+    clearInterval(timerInterval);
+    timerInterval = setInterval(() => {
+      examSecondsLeft--;
+      const qid = activeQuestions[currentIdx].questionId;
+      perQuestionSec[qid] = (perQuestionSec[qid] || 0) + 1;
+      document.getElementById('qTimer').textContent = perQuestionSec[qid] + 's';
+      document.getElementById('examTimer').textContent = `${Math.floor(examSecondsLeft/60)}:${String(examSecondsLeft%60).padStart(2,'0')}`;
+      if (examSecondsLeft <= 0) submitExam(true);
+    }, 1000);
+  }
+
+  // Offline Submit Queue (Never lose a completed exam on weak 4G/5G)
+  const _origSubmitExam = submitExam;
+  submitExam = async function (isAuto) {
+    if (!examActive || portalConfig.strict_proctoring === false) return;
+    const payload = {
+      action: 'submitAttempt', studentId: currentUser.studentId,
+      examType: document.getElementById('examMode').value, subject: document.getElementById('examSubject').value,
+      totalTimeSec: 10800 - examSecondsLeft, tabWarnings, testMode, allocatedTimeSec: 10800,
+      responses: activeQuestions.map(q => ({ questionId: q.questionId, selectedAnswer: answers[q.questionId] || '', timeTakenSec: perQuestionSec[q.questionId] || 0, retestCount: q.retestCount || 0 }))
+    };
+    localStorage.removeItem('exam_draft_' + currentUser.studentId);
+    try { await _origSubmitExam(isAuto); }
+    catch (err) {
+      const q = JSON.parse(localStorage.getItem('offline_submits') || '[]');
+      q.push(payload); localStorage.setItem('offline_submits', JSON.stringify(q));
+      alert('Network dropped! Your exam answers are saved safely on this device and will auto-submit when internet returns.');
+    }
+  };
+
+  async function flushOfflineQueue() {
+    const q = JSON.parse(localStorage.getItem('offline_submits') || '[]');
+    if (!q.length || !currentUser?.token) return;
+    const rem = [];
+    for (const item of q) {
+      try { await apiCall(item); } catch { rem.push(item); }
+    }
+    localStorage.setItem('offline_submits', JSON.stringify(rem));
+    if (q.length > rem.length) alert(`Synced ${q.length - rem.length} offline exam submission(s)!`);
+  }
+  window.addEventListener('online', flushOfflineQueue);
+
+  // Dashboard Idle Auto-Logout (15 mins; paused during active exams)
+  function resetIdleTimer() {
+    clearTimeout(idleTimer);
+    if (!currentUser || examActive) return;
+    idleTimer = setTimeout(() => { if (!examActive && currentUser) { alert('Logged out due to 15 mins of inactivity.'); logout(); } }, 900000);
+  }
+  ['click', 'keydown', 'touchstart'].forEach(e => document.addEventListener(e, resetIdleTimer, { passive: true }));
+
+  // Forgot & Change Password
+  async function doForgotPassword() {
+    const id = prompt('Enter your Username, Student ID, or Registered Email:');
+    if (!id) return;
+    try {
+      const r = await apiCall({ action: 'forgotPasswordOtp', identifier: id });
+      alert(r.message);
+      const otp = prompt('Enter the 6-digit OTP sent to your email:');
+      const np = otp && prompt('Enter your new password (min 6 characters):');
+      if (otp && np) { const res = await apiCall({ action: 'resetPasswordOtp', identifier: id, otp, newPassword: np }); alert(res.message); }
+    } catch (e) { alert(e.message); }
+  }
+
+  async function doChangePassword() {
+    const oldPassword = prompt('Enter your current password:');
+    const newPassword = oldPassword && prompt('Enter new password (min 6 characters):');
+    if (!oldPassword || !newPassword) return;
+    try { const r = await apiCall({ action: 'changePassword', oldPassword, newPassword }); alert(r.message); }
+    catch (e) { alert(e.message); }
+  }
+
+  async function reportQuestionIssue(questionId) {
+    const comment = prompt('Describe the error or doubt for this question:');
+    if (!comment) return;
+    try { const r = await apiCall({ action: 'reportQuestion', questionId, comment }); alert(r.message); }
+    catch (e) { alert(e.message); }
+  }
+
+  // Admin: Feature Flags, Health Check, Device Stats, Safe CSV Export, Printable Paper
+  function renderAdminFlags() {
+    const labels = { registration_open: 'Registration', interactive_qa_enabled: 'Interactive Q&A', strict_proctoring: 'Strict Proctoring' };
+    document.getElementById('adminFlagBar').innerHTML = Object.entries(labels).map(([k, lbl]) => {
+      const on = portalConfig[k] !== false;
+      return `<button class="${on ? 'success' : 'danger'}" style="padding:6px 12px; font-size:12px;" onclick="toggleFlag('${k}', ${!on})">${lbl}: ${on ? 'ON' : 'OFF'}</button>`;
+    }).join('');
+  }
+
+  async function toggleFlag(flagName, flagValue) {
+    portalConfig = await apiCall({ action: 'updateConfig', flagName, flagValue });
+    renderAdminFlags();
+  }
+
+  async function runHealthCheck() {
+    const r = await apiCall({ action: 'healthCheck' });
+    document.getElementById('adminDiagOut').innerHTML = `<strong>${r.allHealthy ? '✅ Healthy' : '⚠️ Attention Needed'}</strong> • Email Quota Left: <strong>${r.emailQuotaRemaining}</strong> • Questions: <strong>${r.totalQuestions}</strong> • Students: <strong>${r.totalStudents}</strong> (${r.checkedAt})`;
+  }
+
+  async function showDeviceStats() {
+    const r = await apiCall({ action: 'getDeviceStats' });
+    document.getElementById('adminDiagOut').innerHTML = `<strong>Login Telemetry (${r.total} logins):</strong> Desktop: <strong>${r.Desktop || 0}</strong> | Mobile: <strong>${r.Mobile || 0}</strong> | Tablet: <strong>${r.Tablet || 0}</strong>`;
+  }
+
+  function exportStudentsCsv() {
+    const list = lastAdminData?.studentDirectory || [];
+    if (!list.length) return alert('No student records to export.');
+    const esc = v => { let s = String(v ?? '').replace(/"/g, '""'); return /^[=+\-@|]/.test(s) ? `"'${s}"` : `"${s}"`; };
+    const hdr = ['StudentID', 'Name', 'School', 'Group', '10th', '11th', '12th', 'Tests', 'AvgAcc', 'Warnings', 'Mobile', 'Email'];
+    const csv = [hdr.join(','), ...list.map(s => [s.studentId, s.fullName, s.school, s.group, s.marks10th, s.marks11th, s.marks12th, s.testsTaken, s.avgAccuracy, s.tabWarnings, s.mobile, s.email].map(esc).join(','))].join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv' })); a.download = 'Students_Report.csv'; a.click();
+  }
+
+  async function generatePrintablePaper(withKey) {
+    const examType = prompt('Enter Exam Type (TN12, JEE, or NEET):', 'TN12');
+    const subject = examType && prompt('Enter Subject (or ALL):', 'ALL');
+    if (!examType || !subject) return;
+    const data = await apiCall({ action: 'getQuestions', examType, subject, includeLocked: true });
+    if (!data.questions.length) return alert('No questions found for this selection.');
+    const w = window.open('', '_blank');
+    w.document.write(`<html><head><title>${examType} - ${subject}</title><style>body{font-family:Segoe UI,sans-serif;padding:24px;} .q{margin-bottom:14px;page-break-inside:avoid;} @media print{.np{display:none;}}</style></head><body><button class="np" onclick="window.print()">Print / Save PDF</button><h2>${examType} — ${subject} ${withKey ? '(Answer Key)' : '(Question Paper)'}</h2>${data.questions.map((q, i) => `<div class="q"><strong>Q${i + 1}.</strong> ${q.text}<br>A) ${q.options.A} &nbsp; B) ${q.options.B} &nbsp; C) ${q.options.C} &nbsp; D) ${q.options.D}</div>`).join('')}</body></html>`);
+    w.document.close();
+  }
+  let lastInterlinkedData = null;
+
+  function fmtMinSec(sec) {
+    const s = Number(sec || 0);
+    return s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m` : `${Math.floor(s / 60)}m ${s % 60}s`;
+  }
+
+  async function loadInterlinkedReport(view) {
+    const targetEl = document.getElementById(view === 'admin' ? 'adInterlinkedWrap' : 'stInterlinkedWrap');
+    targetEl.textContent = 'Loading inter-linked analytics...';
+    try {
+      const data = await apiCall({ action: 'getInterlinkedReport' });
+      lastInterlinkedData = data;
+      if (view === 'student') {
+        const me = data.studentReports[0];
+        if (!me) { targetEl.textContent = 'No attempts recorded yet.'; return; }
+        const dTxt = me.accDelta === null ? '—' : `${me.accDelta >= 0 ? '+' : ''}${me.accDelta}%`;
+        const sTxt = me.speedDelta === null ? '—' : `${me.speedDelta >= 0 ? '+' : ''}${me.speedDelta}s/Q`;
+        targetEl.innerHTML = `
+          <div class="grid-4" style="margin-bottom:12px;">
+            <div class="metric-box"><div>Interactive Accuracy</div><div class="metric-val">${me.interactive.avgAccuracy}%</div><small>${me.interactive.tests} tests • ${fmtMinSec(me.interactive.totalTimeSec)} (${me.interactive.timeUtilisedPct}%)</small></div>
+            <div class="metric-box"><div>Live Exam Accuracy</div><div class="metric-val">${me.exam.avgAccuracy}%</div><small>${me.exam.tests} tests • ${fmtMinSec(me.exam.totalTimeSec)} (${me.exam.timeUtilisedPct}%)</small></div>
+            <div class="metric-box"><div>Accuracy Transfer</div><div class="metric-val">${dTxt}</div><small>Speed Delta: ${sTxt}</small></div>
+            <div class="metric-box"><div>Readiness Status</div><div class="metric-val" style="font-size:16px;">${me.readiness}</div><small>Total Time: ${fmtMinSec(me.totalTimeSpentSec)}</small></div>
+          </div>
+          <table><thead><tr><th>Subject</th><th>Interactive (Score / Acc / Time / Util%)</th><th>Live Exam (Score / Acc / Time / Util%)</th><th>Transfer Gap</th></tr></thead>
+          <tbody>${me.subjectBreakdown.map(s => `<tr>
+            <td><strong>${s.subject}</strong></td>
+            <td>${s.interactive.tests ? `${s.interactive.avgScorePct}% / ${s.interactive.avgAccuracy}% / ${fmtMinSec(s.interactive.totalTimeSec)} (${s.interactive.timeUtilisedPct}%)` : '—'}</td>
+            <td>${s.exam.tests ? `${s.exam.avgScorePct}% / ${s.exam.avgAccuracy}% / ${fmtMinSec(s.exam.totalTimeSec)} (${s.exam.timeUtilisedPct}%)` : '—'}</td>
+            <td><strong>${s.accDelta === null ? '—' : (s.accDelta >= 0 ? '+' : '') + s.accDelta + '%'}</strong></td>
+          </tr>`).join('') || '<tr><td colspan="4">Complete an Interactive or Live test to see subject correlation.</td></tr>'}</tbody></table>`;
+      } else {
+        const roleRows = data.roleSummary.map(r => `<tr>
+          <td><strong>${r.role}</strong></td><td>${r.users}</td>
+          <td>${r.interactive.tests} tests • ${r.interactive.avgScorePct}% score • ${r.interactive.avgAccuracy}% acc • ${fmtMinSec(r.interactive.totalTimeSec)} (${r.interactive.timeUtilisedPct}%)</td>
+          <td>${r.exam.tests} tests • ${r.exam.avgScorePct}% score • ${r.exam.avgAccuracy}% acc • ${fmtMinSec(r.exam.totalTimeSec)} (${r.exam.timeUtilisedPct}%)</td>
+          <td><strong>${fmtMinSec(r.totalTimeSpentSec)}</strong></td>
+          <td><strong>${r.accDelta === null ? '—' : (r.accDelta >= 0 ? '+' : '') + r.accDelta + '%'}</strong></td>
+        </tr>`).join('');
+
+        const stuRows = data.studentReports.map(s => `<tr>
+          <td><strong>${s.studentId}</strong><br><small>${s.role}</small></td>
+          <td>${s.fullName}<br><small>${s.group}</small></td>
+          <td>${s.interactive.tests}T • ${s.interactive.avgScorePct}% • ${s.interactive.avgAccuracy}% • ${fmtMinSec(s.interactive.totalTimeSec)} (${s.interactive.timeUtilisedPct}%, ${s.interactive.avgTimePerQ}s/Q)</td>
+          <td>${s.exam.tests}T • ${s.exam.avgScorePct}% • ${s.exam.avgAccuracy}% • ${fmtMinSec(s.exam.totalTimeSec)} (${s.exam.timeUtilisedPct}%, ${s.exam.avgTimePerQ}s/Q)</td>
+          <td>${fmtMinSec(s.totalTimeSpentSec)}</td>
+          <td><strong>${s.accDelta === null ? '—' : (s.accDelta >= 0 ? '+' : '') + s.accDelta + '%'}</strong><br><small>${s.speedDelta === null ? '' : (s.speedDelta >= 0 ? '+' : '') + s.speedDelta + 's/Q'}</small></td>
+          <td><span class="status-pill ${s.readiness === 'Exam Ready' ? 'pill-correct' : (s.readiness === 'Exam Pressure Drop' ? 'pill-weak' : 'pill-mod')}">${s.readiness}</span></td>
+        </tr>`).join('');
+
+        targetEl.innerHTML = `
+          <div style="margin-bottom:6px;"><strong>1. Role-Wise Rollup</strong> (Generated: ${data.generatedAt})</div>
+          <table><thead><tr><th>Role</th><th>Users</th><th>Interactive Q&amp;A Metrics</th><th>Live Exam Metrics</th><th>Total Time</th><th>Acc Transfer</th></tr></thead><tbody>${roleRows}</tbody></table>
+          <div style="margin:14px 0 6px;"><strong>2. Per-Student Inter-Linked Performance</strong></div>
+          <table><thead><tr><th>ID / Role</th><th>Name / Group</th><th>Interactive (Tests • Score • Acc • Time • Util% • s/Q)</th><th>Live Exam (Tests • Score • Acc • Time • Util% • s/Q)</th><th>Total Time</th><th>Acc / Speed Delta</th><th>Readiness</th></tr></thead><tbody>${stuRows}</tbody></table>`;
+      }
+    } catch (e) { targetEl.textContent = 'Error: ' + e.message; }
+  }
+
+  function exportInterlinkedCsv() {
+    if (!lastInterlinkedData?.studentReports?.length) return alert('Click "Load Full Inter-Linked Report" first.');
+    const esc = v => { let s = String(v ?? '').replace(/"/g, '""'); return /^[=+\-@|]/.test(s) ? `"'${s}"` : `"${s}"`; };
+    const hdr = ['StudentID','Name','Role','Group','Inter_Tests','Inter_ScorePct','Inter_AccPct','Inter_TimeSec','Inter_TimeUtilPct','Inter_AvgSecPerQ','Live_Tests','Live_ScorePct','Live_AccPct','Live_TimeSec','Live_TimeUtilPct','Live_AvgSecPerQ','TotalTimeSec','AccDeltaPct','SpeedDeltaSec','Readiness'];
+    const rows = lastInterlinkedData.studentReports.map(s => [
+      s.studentId, s.fullName, s.role, s.group,
+      s.interactive.tests, s.interactive.avgScorePct, s.interactive.avgAccuracy, s.interactive.totalTimeSec, s.interactive.timeUtilisedPct, s.interactive.avgTimePerQ,
+      s.exam.tests, s.exam.avgScorePct, s.exam.avgAccuracy, s.exam.totalTimeSec, s.exam.timeUtilisedPct, s.exam.avgTimePerQ,
+      s.totalTimeSpentSec, s.accDelta ?? '', s.speedDelta ?? '', s.readiness
+    ].map(esc).join(','));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\uFEFF' + [hdr.join(','), ...rows].join('\r\n')], { type: 'text/csv' }));
+    a.download = 'Interactive_vs_Live_Exam_Report.csv';
+    a.click();
+  }
+  </script>
 </body>
 </html>
