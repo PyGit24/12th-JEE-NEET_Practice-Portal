@@ -124,6 +124,8 @@ body.ui-busy button:not(.allow-while-busy) {
     .q-btn.current { outline: 3px solid var(--primary); }
     .option-row { display: block; border: 1px solid #cbd5e1; padding: 12px; border-radius: 8px; margin: 8px 0; cursor: pointer; }
     .option-row.selected { border-color: var(--primary); background: #eff6ff; font-weight: 600; }
+    .option-row.locked { opacity: 0.6; cursor: not-allowed; pointer-events: none; background: #f8fafc; }
+    .option-row.selected.locked { opacity: 0.95; border-color: var(--primary); background: #eff6ff; }
     table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
     th, td { border: 1px solid #e2e8f0; padding: 8px 10px; text-align: left; }
     th { background: #f8fafc; }
@@ -281,6 +283,18 @@ body.ui-busy button:not(.allow-while-busy) {
 
     <!-- STUDENT DASHBOARD -->
     <div id="studentView" class="hidden">
+      <div id="pausedExamBanner" class="card hidden" style="border-left:5px solid var(--warn); background:#fffbeb;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+          <div>
+            <h3 style="margin:0 0 4px 0; color:#92400e;">Paused Exam Ready to Resume</h3>
+            <div id="pausedExamInfo" style="font-size:14px; color:#78350f;"></div>
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button class="success" onclick="resumePausedExam()">Resume Exam</button>
+            <button class="danger" onclick="discardPausedExam()">Discard Draft</button>
+          </div>
+        </div>
+      </div>
       <div class="card">
         <h3>Student Performance Metrics</h3>
         <div class="grid-4">
@@ -371,7 +385,8 @@ body.ui-busy button:not(.allow-while-busy) {
           <button class="secondary" onclick="navQuestion(-1)">Previous</button>
           <button id="checkAnsBtn" class="success hidden" onclick="checkCurrentAnswer()">Check Answer</button>
           <button onclick="navQuestion(1)">Save & Next</button>
-          <button class="danger" style="margin-left:auto" onclick="submitExam(false)">Submit Test & Lock Attended</button>
+          <button id="pauseExamBtn" class="warn" style="margin-left:auto" onclick="pauseExam()">Pause &amp; Save Exam</button>
+          <button class="danger" onclick="submitExam(false)">Submit Test & Lock Attended</button>
         </div>
       </div>
       <div class="palette" id="qPalette"></div>
@@ -675,7 +690,11 @@ body.ui-busy button:not(.allow-while-busy) {
           const pill = c.accuracy < 60 ? '<span class="status-pill pill-weak">Weak</span>'
             : (c.accuracy < 80 ? '<span class="status-pill pill-mod">Moderate</span>' : '<span class="status-pill pill-correct">Strong</span>');
           const sSub = c.subject.replace(/'/g, "\\'"), sChap = c.chapter.replace(/'/g, "\\'");
-          const btn = c.lockedCount > 0 ? `<button class="warn" style="padding:6px 10px; font-size:12px;" onclick="unlockChapter('${sSub}','${sChap}')">Unlock (${c.lockedCount})</button>` : 'Unlocked';
+          const btn = c.lockedCount > 0
+            ? (c.isChapterComplete
+                ? `<button class="warn" style="padding:6px 10px; font-size:12px;" onclick="unlockChapter('${sSub}','${sChap}')">Retest Chapter (${c.lockedCount})</button>`
+                : `<button class="secondary" disabled style="padding:6px 10px; font-size:12px;" title="Complete all questions in this chapter to unlock retest">Complete ${c.attendedUnique || 0}/${c.totalInChapter || 0}</button>`)
+            : 'Ready for Retest';
           return `<tr><td><strong>${c.subject}</strong></td><td>${c.chapter}</td><td>${c.correct}/${c.attempted}</td><td><strong>${c.accuracy}%</strong></td><td>${c.avgTimeSec}s</td><td>${pill}</td><td>${btn}</td></tr>`;
         }).join('');
 
@@ -718,9 +737,12 @@ body.ui-busy button:not(.allow-while-busy) {
   }
 
   async function unlockAndRetest() {
-    if (!confirm('Unlock all locked questions for retest?')) return;
-    const r = await apiCall({ action: 'unlockQuestions', studentId: currentUser.studentId, questionIds: [] });
-    alert(`Unlocked ${r.unlockedCount} questions!`); loadStudentDashboard();
+    if (!confirm('Unlock completed chapters for retest? (Only chapters with 100% attended questions will be unlocked.)')) return;
+    try {
+      const r = await apiCall({ action: 'unlockQuestions', studentId: currentUser.studentId, questionIds: [] });
+      alert(`Unlocked ${r.unlockedCount} questions from your completed chapter(s)!`);
+      loadStudentDashboard();
+    } catch (e) { alert(e.message); }
   }
 
   function renderQuestion() {
@@ -734,10 +756,24 @@ body.ui-busy button:not(.allow-while-busy) {
     if (q.imageUrl && q.imageUrl.trim()) { imgEl.src = q.imageUrl.trim(); imgWrap.classList.remove('hidden'); }
     else { imgEl.removeAttribute('src'); imgWrap.classList.add('hidden'); }
 
+    const isInteractiveLocked = testMode === 'interactive' && (
+      q.questionType === 'NUMERICAL'
+        ? Boolean(checkedResults[q.questionId])
+        : Boolean(answers[q.questionId] || checkedResults[q.questionId])
+    );
+
     const optDiv = document.getElementById('qOptions');
     optDiv.innerHTML = q.questionType === 'NUMERICAL'
-      ? `<input type="number" step="any" placeholder="Enter numerical answer" value="${answers[q.questionId]||''}" oninput="answers['${q.questionId}']=this.value; saveDraftNow(); renderPalette();" />`
-      : ['A','B','C','D'].map(k => `<div class="option-row ${answers[q.questionId]===k?'selected':''}" onclick="selectOpt('${q.questionId}','${k}')"><strong>${k}.</strong> <span>${q.options[k]}</span></div>`).join('');
+      ? `<input type="number" step="any" placeholder="Enter numerical answer" value="${answers[q.questionId]||''}" ${isInteractiveLocked ? 'disabled' : ''} oninput="answers['${q.questionId}']=this.value; saveDraftNow(); renderPalette();" />`
+      : ['A','B','C','D'].map(k => `<div class="option-row ${answers[q.questionId]===k?'selected':''} ${isInteractiveLocked?'locked':''}" ${isInteractiveLocked ? '' : `onclick="selectOpt('${q.questionId}','${k}')"`}><strong>${k}.</strong> <span>${q.options[k]}</span></div>`).join('');
+
+    if (isInteractiveLocked) {
+      optDiv.innerHTML += `<div style="font-size:12px; color:#64748b; margin-top:6px;">🔒 Answer locked in Interactive Mode.</div>`;
+    }
+
+    const chkBtn = document.getElementById('checkAnsBtn');
+    if (chkBtn) chkBtn.disabled = Boolean(checkedResults[q.questionId]);
+
     if (checkedResults[q.questionId]) showFeedbackBox(checkedResults[q.questionId].sel, checkedResults[q.questionId].r);
     else document.getElementById('liveFeedback').classList.add('hidden');
     renderMathInContainer('questionStage'); renderPalette();
@@ -776,7 +812,7 @@ body.ui-busy button:not(.allow-while-busy) {
       const r = await apiCall({ action: 'checkAnswer', questionId: q.questionId, selectedAnswer: sel });
       checkedResults[q.questionId] = { sel, r };
       saveDraftNow();
-      showFeedbackBox(sel, r);
+      renderQuestion();
     } catch (err) {
       fb.style.borderLeft = '4px solid var(--warn)';
       fb.style.background = '#fef3c7';
@@ -785,7 +821,12 @@ body.ui-busy button:not(.allow-while-busy) {
     }
   }
 
-  function selectOpt(qid, opt) { answers[qid] = opt; saveDraftNow(); renderQuestion(); }
+  function selectOpt(qid, opt) {
+    if (testMode === 'interactive' && (answers[qid] || checkedResults[qid])) return;
+    answers[qid] = opt;
+    saveDraftNow();
+    renderQuestion();
+  }
   function navQuestion(d) { const n = currentIdx + d; if (n >= 0 && n < activeQuestions.length) { currentIdx = n; renderQuestion(); } }
   function renderPalette() {
     document.getElementById('qPalette').innerHTML = activeQuestions.map((q, i) =>
@@ -900,7 +941,7 @@ body.ui-busy button:not(.allow-while-busy) {
     }]});
     alert('Question saved!'); loadAdminDashboard();
   }
-let portalConfig = { registration_open: true, interactive_qa_enabled: true, strict_proctoring: true };
+let portalConfig = { registration_open: true, interactive_qa_enabled: true, strict_proctoring: true, allow_exam_pause: true };
   let lastAdminData = null, idleTimer = null;
 
   function getDeviceMeta() {
@@ -1034,7 +1075,7 @@ let portalConfig = { registration_open: true, interactive_qa_enabled: true, stri
 
   // Admin: Feature Flags, Health Check, Device Stats, Safe CSV Export, Printable Paper
   function renderAdminFlags() {
-    const labels = { registration_open: 'Registration', interactive_qa_enabled: 'Interactive Q&A', strict_proctoring: 'Strict Proctoring' };
+    const labels = { registration_open: 'Registration', interactive_qa_enabled: 'Interactive Q&A', strict_proctoring: 'Strict Proctoring', allow_exam_pause: 'Exam Pause' };
     document.getElementById('adminFlagBar').innerHTML = Object.entries(labels).map(([k, lbl]) => {
       const on = portalConfig[k] !== false;
       return `<button class="${on ? 'success' : 'danger'}" style="padding:6px 12px; font-size:12px;" onclick="toggleFlag('${k}', ${!on})">${lbl}: ${on ? 'ON' : 'OFF'}</button>`;
@@ -1376,6 +1417,169 @@ let portalConfig = { registration_open: true, interactive_qa_enabled: true, stri
       alert(e.message);
     }
   }
+
+  // ---------- PAUSE & RESUME LIVE EXAM MODULE ----------
+  let pauseCount = 0;
+
+  saveDraftNow = function () {
+    if (!examActive || !currentUser) return;
+    localStorage.setItem('exam_draft_' + currentUser.studentId, JSON.stringify({
+      examType: document.getElementById('examMode').value,
+      subject: document.getElementById('examSubject').value,
+      testMode, activeQuestions, answers, checkedResults, perQuestionSec,
+      examSecondsLeft, currentIdx, tabWarnings, pauseCount,
+      pausedAt: new Date().toLocaleString()
+    }));
+  };
+
+  function renderPausedBanner() {
+    const banner = document.getElementById('pausedExamBanner');
+    if (!banner || !currentUser) return;
+    const raw = localStorage.getItem('exam_draft_' + currentUser.studentId);
+    if (!raw) { banner.classList.add('hidden'); return; }
+    try {
+      const d = JSON.parse(raw);
+      const answeredCount = Object.values(d.answers || {}).filter(v => String(v).trim() !== '').length;
+      const minsLeft = Math.floor((d.examSecondsLeft || 0) / 60);
+      const modeLbl = d.testMode === 'interactive' ? 'Interactive Q&A' : 'Live Exam';
+      document.getElementById('pausedExamInfo').innerHTML =
+        `<strong>${d.examType} (${modeLbl}) — ${d.subject}</strong> • Answered: <strong>${answeredCount}/${d.activeQuestions.length}</strong> • Time Left: <strong>${minsLeft} min</strong> • Paused: ${d.pausedAt || 'Earlier'}`;
+      banner.classList.remove('hidden');
+    } catch { banner.classList.add('hidden'); }
+  }
+
+  function pauseExam() {
+    if (!examActive) return;
+    if (!confirm('Pause this exam and save your progress? Your timer will stop until you resume.')) return;
+    pauseCount++;
+    saveDraftNow();
+    examActive = false;
+    clearInterval(timerInterval);
+    document.getElementById('examView').classList.add('hidden');
+    document.getElementById('studentView').classList.remove('hidden');
+    renderPausedBanner();
+    showToast('Exam paused & saved. Resume anytime from your dashboard.');
+  }
+
+  function resumePausedExam() {
+    const raw = localStorage.getItem('exam_draft_' + currentUser.studentId);
+    if (!raw) return alert('No paused exam found.');
+    const d = JSON.parse(raw);
+    document.getElementById('examMode').value = d.examType || 'TN12';
+    document.getElementById('examSubject').value = d.subject || 'ALL';
+    activeQuestions = d.activeQuestions;
+    answers = d.answers || {};
+    checkedResults = d.checkedResults || {};
+    perQuestionSec = d.perQuestionSec || {};
+    examSecondsLeft = d.examSecondsLeft ?? 10800;
+    currentIdx = d.currentIdx || 0;
+    testMode = d.testMode || 'exam';
+    tabWarnings = d.tabWarnings || 0;
+    pauseCount = d.pauseCount || 0;
+    examActive = true;
+
+    const modeLabel = testMode === 'interactive' ? 'Interactive Q&A' : 'Live Pattern';
+    document.getElementById('examTitle').textContent = `${d.examType} ${modeLabel} — ${d.subject}`;
+    document.getElementById('checkAnsBtn').classList.toggle('hidden', testMode !== 'interactive');
+    document.getElementById('proctorBanner').classList.toggle('hidden', tabWarnings === 0);
+    document.getElementById('proctorCount').textContent = `Warnings: ${tabWarnings} / ${MAX_TAB_WARNINGS}`;
+
+    document.getElementById('studentView').classList.add('hidden');
+    document.getElementById('reviewView').classList.add('hidden');
+    document.getElementById('examView').classList.remove('hidden');
+    renderQuestion();
+
+    clearInterval(timerInterval);
+    timerInterval = setInterval(() => {
+      examSecondsLeft--;
+      const qid = activeQuestions[currentIdx].questionId;
+      perQuestionSec[qid] = (perQuestionSec[qid] || 0) + 1;
+      document.getElementById('qTimer').textContent = perQuestionSec[qid] + 's';
+      document.getElementById('examTimer').textContent = `${Math.floor(examSecondsLeft/60)}:${String(examSecondsLeft%60).padStart(2,'0')}`;
+      if (examSecondsLeft <= 0) submitExam(true);
+    }, 1000);
+  }
+
+  function discardPausedExam() {
+    if (!confirm('Discard your paused exam draft? Unsubmitted answers will be lost.')) return;
+    localStorage.removeItem('exam_draft_' + currentUser.studentId);
+    renderPausedBanner();
+  }
+
+  // Hook into dashboard render & login restore
+  const _origRenderStudentMetrics = renderStudentMetrics;
+  renderStudentMetrics = function (m) {
+    _origRenderStudentMetrics(m);
+    renderPausedBanner();
+  };
+  restoreExamDraftIfAny = function () { renderPausedBanner(); };
+  // ---------- CLOUD SYNC & ADMIN PAUSE TOGGLE HOOKS ----------
+  function syncPauseButtonVisibility() {
+    const btn = document.getElementById('pauseExamBtn');
+    if (btn) btn.classList.toggle('hidden', portalConfig.allow_exam_pause === false);
+  }
+
+  const _origStartTestPause = startTest;
+  startTest = async function (...args) {
+    pauseCount = 0;
+    await _origStartTestPause(...args);
+    syncPauseButtonVisibility();
+  };
+
+  const _origPauseExam = pauseExam;
+  pauseExam = async function () {
+    if (portalConfig.allow_exam_pause === false) return alert('Exam pausing is currently disabled by Admin.');
+    if (!examActive) return;
+    if (!confirm('Pause this exam and sync progress to the cloud? Your timer will stop until you resume.')) return;
+    pauseCount++;
+    saveDraftNow();
+    const raw = localStorage.getItem('exam_draft_' + currentUser.studentId);
+    examActive = false;
+    clearInterval(timerInterval);
+    if (raw) {
+      try { await apiCall({ action: 'saveDraft', draft: JSON.parse(raw) }); }
+      catch (e) { console.warn('Cloud draft sync failed; kept locally:', e.message); }
+    }
+    document.getElementById('examView').classList.add('hidden');
+    document.getElementById('studentView').classList.remove('hidden');
+    renderPausedBanner();
+    showToast('Exam paused & synced to cloud. Resume on any device!');
+  };
+
+  const _origResumePausedExam = resumePausedExam;
+  resumePausedExam = function () {
+    _origResumePausedExam();
+    syncPauseButtonVisibility();
+  };
+
+  const _origDiscardPausedExam = discardPausedExam;
+  discardPausedExam = async function () {
+    if (!confirm('Discard your paused exam draft? Unsubmitted answers will be lost.')) return;
+    localStorage.removeItem('exam_draft_' + currentUser.studentId);
+    await apiCall({ action: 'clearDraft' }).catch(() => {});
+    renderPausedBanner();
+  };
+
+  const _origSubmitClearCloud = submitExam;
+  submitExam = async function (isAuto) {
+    await _origSubmitClearCloud(isAuto);
+    apiCall({ action: 'clearDraft' }).catch(() => {});
+  };
+
+  // Pull cloud draft on login if not present locally (enables Desktop <-> Mobile resume)
+  restoreExamDraftIfAny = async function () {
+    if (!currentUser) return;
+    const localKey = 'exam_draft_' + currentUser.studentId;
+    if (!localStorage.getItem(localKey)) {
+      try {
+        const res = await apiCall({ action: 'getDraft' });
+        if (res?.draft?.activeQuestions?.length) {
+          localStorage.setItem(localKey, JSON.stringify(res.draft));
+        }
+      } catch (e) {}
+    }
+    renderPausedBanner();
+  };
   </script>
 </body>
 </html>
