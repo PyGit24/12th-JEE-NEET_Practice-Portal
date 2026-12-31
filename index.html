@@ -5,6 +5,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TN 12th Samacheer, JEE & NEET Live Exam Portal</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; font-src 'self' https://cdn.jsdelivr.net data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; img-src 'self' data: https:; object-src 'none'; base-uri 'self';">
+  <meta http-equiv="X-Content-Type-Options" content="nosniff" />
+  <meta name="referrer" content="no-referrer" />
+  <script>
+    (function () {
+      const ALLOWED = new Set(['pygit24.github.io', 'localhost', '127.0.0.1']);
+      if (location.protocol !== 'file:' && !ALLOWED.has(location.hostname)) {
+        document.documentElement.innerHTML = '<div style="font-family:sans-serif;padding:40px;text-align:center;color:#991b1b;"><h2>Security Alert: Unverified Domain</h2><p>This portal is only authorized on <strong>pygit24.github.io</strong>.</p></div>';
+        throw new Error('Unauthorized host blocked.');
+      }
+    })();
+  </script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
@@ -335,24 +347,33 @@
   let answers = {}, perQuestionSec = {}, examSecondsLeft = 10800, timerInterval = null;
   let examActive = false, tabWarnings = 0, lastReviewItems = [], testMode = 'exam';
 
-  async function apiCall(payload) {
+  async function apiCall(payload, retry = true) {
     if (currentUser?.token) payload.token = currentUser.token;
-    const res = await fetch(API_URL, {
-      method: 'POST',
-      redirect: 'follow',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload)
-    });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 150)}`);
-    let json;
-    try { json = JSON.parse(text); }
-    catch { throw new Error('Server returned non-JSON response. Confirm Web App access is set to "Anyone".'); }
-    if (!json.ok) {
-      if (/Session expired/i.test(json.error)) logout();
-      throw new Error(json.error || 'Server error');
-    }
-    return json.data;
+    const ctrl = new AbortController();
+    const tmr = setTimeout(() => ctrl.abort('TIMEOUT'), 35000);
+    const safeRetry = new Set(['login', 'getQuestions', 'getStudentMetrics', 'getAdminMetrics']);
+    try {
+      const res = await fetch(API_URL, {
+        method: 'POST', redirect: 'follow',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload), signal: ctrl.signal
+      });
+      const text = await res.text();
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 150)}`);
+      let json;
+      try { json = JSON.parse(text); }
+      catch { throw new Error('Server returned non-JSON response. Confirm Web App access is set to "Anyone".'); }
+      if (!json.ok) {
+        if (/Session expired/i.test(json.error)) logout();
+        throw new Error(json.error || 'Server error');
+      }
+      return json.data;
+    } catch (err) {
+      if ((err === 'TIMEOUT' || err?.name === 'AbortError') && retry && safeRetry.has(payload.action)) {
+        return apiCall(payload, false);
+      }
+      throw new Error(err === 'TIMEOUT' || err?.name === 'AbortError' ? 'Server took too long to respond. Please retry.' : err.message);
+    } finally { clearTimeout(tmr); }
   }
 
   function blockIfExamActive(e) { if (examActive) e.preventDefault(); }
@@ -360,12 +381,17 @@
   document.addEventListener('keydown', (e) => {
     if (examActive && (e.ctrlKey || e.metaKey) && ['c','v','x','u','p','s'].includes(e.key.toLowerCase())) e.preventDefault();
   });
+  let proctorGraceTimer = null;
   document.addEventListener('visibilitychange', () => {
-    if (!examActive || !document.hidden) return;
-    tabWarnings++;
-    document.getElementById('proctorBanner').classList.remove('hidden');
-    document.getElementById('proctorCount').textContent = `Warnings: ${tabWarnings} / ${MAX_TAB_WARNINGS}`;
-    if (tabWarnings >= MAX_TAB_WARNINGS) submitExam(true);
+    if (!document.hidden) { clearTimeout(proctorGraceTimer); proctorGraceTimer = null; return; }
+    if (!examActive) return;
+    proctorGraceTimer = setTimeout(() => {
+      if (!examActive || !document.hidden) return;
+      tabWarnings++;
+      document.getElementById('proctorBanner').classList.remove('hidden');
+      document.getElementById('proctorCount').textContent = `Warnings: ${tabWarnings} / ${MAX_TAB_WARNINGS}`;
+      if (tabWarnings >= MAX_TAB_WARNINGS) submitExam(true);
+    }, 4000);
   });
 
   function renderMathInContainer(id) {
@@ -433,7 +459,15 @@
     } catch (e) { alert(e.message); }
     finally { btn.disabled = false; btn.textContent = 'Sign In'; }
   }
-  function logout() { location.reload(); }
+  async function logout() {
+    if (currentUser?.token) await apiCall({ action: 'logout', token: currentUser.token }).catch(() => {});
+    location.reload();
+  }
+  window.addEventListener('pagehide', () => {
+    if (currentUser?.token) {
+      navigator.sendBeacon(API_URL, new Blob([JSON.stringify({ action: 'logout', token: currentUser.token })], { type: 'text/plain;charset=utf-8' }));
+    }
+  });
 
   function toggleAdminStudentView() {
     const adminVisible = !document.getElementById('adminView').classList.contains('hidden');
