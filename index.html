@@ -662,7 +662,7 @@
   }
 
   async function submitExam(isAutoSubmit) {
-    if (!examActive || portalConfig.strict_proctoring === false) return;
+    if (!examActive) return;
     examActive = false; clearInterval(timerInterval);
     const examType = document.getElementById('examMode').value, subject = document.getElementById('examSubject').value;
     const totalTimeSec = 10800 - examSecondsLeft;
@@ -843,7 +843,7 @@ let portalConfig = { registration_open: true, interactive_qa_enabled: true, stri
   // Offline Submit Queue (Never lose a completed exam on weak 4G/5G)
   const _origSubmitExam = submitExam;
   submitExam = async function (isAuto) {
-    if (!examActive || portalConfig.strict_proctoring === false) return;
+    if (!examActive) return;
     const payload = {
       action: 'submitAttempt', studentId: currentUser.studentId,
       examType: document.getElementById('examMode').value, subject: document.getElementById('examSubject').value,
