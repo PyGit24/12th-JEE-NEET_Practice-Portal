@@ -11,7 +11,7 @@
   <script>
     (function () {
       const ALLOWED = new Set(['pygit24.github.io', 'localhost', '127.0.0.1']);
-      if (location.protocol !== 'file:' && !ALLOWED.has(location.hostname)) {
+      if (!ALLOWED.has(location.hostname)) {
         document.documentElement.innerHTML = '<div style="font-family:sans-serif;padding:40px;text-align:center;color:#991b1b;"><h2>Security Alert: Unverified Domain</h2><p>This portal is only authorized on <strong>pygit24.github.io</strong>.</p></div>';
         throw new Error('Unauthorized host blocked.');
       }
@@ -22,6 +22,84 @@
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
   <style>
+    /* #3 Interactive Button Hover & Disabled States */
+button {
+  transition: background-color 0.2s ease, transform 0.15s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+}
+button:hover:not(:disabled) {
+  filter: brightness(1.12);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.15);
+}
+button.outline:hover:not(:disabled) {
+  background: var(--primary);
+  color: #fff;
+  filter: none;
+}
+button:disabled,
+body.ui-busy button:not(.allow-while-busy) {
+  opacity: 0.45 !important;
+  cursor: not-allowed !important;
+  filter: grayscale(60%);
+  transform: none !important;
+  box-shadow: none !important;
+  pointer-events: none;
+}
+
+/* #6 Top Banner Clock & Session Counter */
+.banner-clock-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 13px;
+  background: rgba(255, 255, 255, 0.14);
+  padding: 6px 12px;
+  border-radius: 6px;
+  flex-wrap: wrap;
+}
+.banner-clock-bar strong { color: #fef08a; }
+
+/* #2, #4, #5 Modal & Blocking Overlays */
+.portal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+  padding: 16px;
+}
+.portal-modal {
+  background: #fff;
+  color: var(--text);
+  border-radius: 12px;
+  padding: 24px;
+  width: 100%;
+  max-width: 440px;
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.25);
+}
+.portal-modal h3 { margin-top: 0; }
+
+/* #4 Fade-away Login Success Toast */
+.portal-toast {
+  position: fixed;
+  top: 76px;
+  right: 20px;
+  background: var(--success);
+  color: #fff;
+  padding: 14px 20px;
+  border-radius: 8px;
+  font-weight: 600;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.2);
+  z-index: 10000;
+  opacity: 0;
+  transform: translateY(-10px);
+  transition: opacity 0.4s ease, transform 0.4s ease;
+  pointer-events: none;
+}
+.portal-toast.show { opacity: 1; transform: translateY(0); }
     :root { --primary: #1a56db; --bg: #f3f6fb; --card: #ffffff; --text: #1f2937; --danger: #dc2626; --success: #16a34a; --warn: #d97706; }
     * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); }
@@ -85,15 +163,68 @@
   </style>
 </head>
 <body>
-  <header>
-    <div><strong>TN 12th Samacheer • JEE • NEET Exam Portal</strong></div>
-    <div id="navUser" class="hidden">
-      <span id="userBadge"></span>
-      <button id="roleSwitchBtn" class="warn hidden" style="margin-left:10px" onclick="toggleAdminStudentView()">Preview Student Mode</button>
-      <button class="outline" style="margin-left:10px; background:#fff;" onclick="doChangePassword()">Change Password</button>
-      <button class="secondary" style="margin-left:10px" onclick="logout()">Logout</button>
+  <!-- #6 Updated Top Banner -->
+<header>
+  <div><strong>TN 12th Samacheer • JEE • NEET Exam Portal</strong></div>
+  <div class="banner-clock-bar">
+    <span id="liveClockDisplay">--</span>
+    <span id="sessionTimerWrap" class="hidden">| Session Time: <strong id="sessionUtilisedTimer">00:00:00</strong></span>
+  </div>
+  <div id="navUser" class="hidden">
+    <span id="userBadge"></span>
+    <button id="roleSwitchBtn" class="warn hidden" style="margin-left:10px" onclick="toggleAdminStudentView()">Preview Student Mode</button>
+    <button class="outline" style="margin-left:10px; background:#fff;" onclick="doChangePassword()">Change Password</button>
+    <button class="secondary" style="margin-left:10px" onclick="logout()">Logout</button>
+  </div>
+</header>
+
+<!-- #4 Login Blocking Overlay -->
+<div id="loginOverlay" class="portal-overlay hidden">
+  <div class="portal-modal" style="text-align:center;">
+    <h3 id="loginWelcomeTitle" style="color:var(--primary); margin-bottom:8px;">Welcome!</h3>
+    <p id="loginOverlayMsg" style="color:#475569; margin:0;">Authenticating your account. Please wait and do not click elsewhere...</p>
+  </div>
+</div>
+
+<!-- #4 Fade-away Toast Notification -->
+<div id="portalToast" class="portal-toast"></div>
+
+<!-- #2 Print Question Paper / Key Dialog -->
+<div id="printPaperModal" class="portal-overlay hidden">
+  <div class="portal-modal">
+    <h3 id="printModalTitle">Print Question Paper</h3>
+    <div style="margin-bottom:12px;">
+      <label>Exam Type</label>
+      <select id="printExamType">
+        <option value="ALL">All Exam Types</option>
+        <option value="TN12">TN 12th Samacheer Kalvi (TN12)</option>
+        <option value="JEE">JEE Main (JEE)</option>
+        <option value="NEET">NEET UG (NEET)</option>
+      </select>
     </div>
-  </header>
+    <div style="margin-bottom:16px;">
+      <label>Exam Subject</label>
+      <select id="printExamSubject"></select>
+    </div>
+    <div style="display:flex; gap:10px; justify-content:flex-end;">
+      <button class="secondary allow-while-busy" onclick="closePrintModal()">Cancel</button>
+      <button class="success allow-while-busy" onclick="confirmGeneratePrintablePaper()">Generate &amp; Print</button>
+    </div>
+  </div>
+</div>
+
+<!-- #5 5-Minute Inactivity Warning Modal -->
+<div id="idleWarnModal" class="portal-overlay hidden">
+  <div class="portal-modal" style="text-align:center; border-top:5px solid var(--warn);">
+    <h3 style="color:var(--danger);">Inactivity Warning</h3>
+    <p>User not active for more than 5 minutes. You will be logged out in <strong id="idleCountdown">10</strong> seconds.</p>
+    <p style="font-size:13px; color:#64748b;">All your work will be saved automatically if logged out.</p>
+    <div style="display:flex; gap:10px; justify-content:center; margin-top:16px;">
+      <button class="success allow-while-busy" onclick="stayLoggedIn()">Stay Logged In</button>
+      <button class="danger allow-while-busy" onclick="saveAndAutoLogout()">Logout Now</button>
+    </div>
+  </div>
+</div>
 
   <div class="container">
     <!-- AUTH VIEW -->
@@ -871,13 +1002,7 @@ let portalConfig = { registration_open: true, interactive_qa_enabled: true, stri
   }
   window.addEventListener('online', flushOfflineQueue);
 
-  // Dashboard Idle Auto-Logout (15 mins; paused during active exams)
-  function resetIdleTimer() {
-    clearTimeout(idleTimer);
-    if (!currentUser || examActive) return;
-    idleTimer = setTimeout(() => { if (!examActive && currentUser) { alert('Logged out due to 15 mins of inactivity.'); logout(); } }, 900000);
-  }
-  ['click', 'keydown', 'touchstart'].forEach(e => document.addEventListener(e, resetIdleTimer, { passive: true }));
+   
 
   // Forgot & Change Password
   async function doForgotPassword() {
@@ -1024,6 +1149,232 @@ let portalConfig = { registration_open: true, interactive_qa_enabled: true, stri
     a.href = URL.createObjectURL(new Blob(['\uFEFF' + [hdr.join(','), ...rows].join('\r\n')], { type: 'text/csv' }));
     a.download = 'Interactive_vs_Live_Exam_Report.csv';
     a.click();
+  }
+// ---------- #6 TOP BANNER LIVE CLOCK (Day, dd-mm-yyyy, hh:mm:ss) & SESSION UTILISATION COUNTER ----------
+  let sessionStartMs = null, sessionTickInterval = null;
+
+  function updateBannerClock() {
+    const now = new Date();
+    const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const pad = n => String(n).padStart(2, '0');
+    const dateStr = `${days[now.getDay()]}, ${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()}`;
+    const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    const el = document.getElementById('liveClockDisplay');
+    if (el) el.textContent = `${dateStr} • ${timeStr}`;
+
+    if (sessionStartMs) {
+      const diffSec = Math.floor((Date.now() - sessionStartMs) / 1000);
+      const h = pad(Math.floor(diffSec / 3600));
+      const m = pad(Math.floor((diffSec % 3600) / 60));
+      const s = pad(diffSec % 60);
+      const tEl = document.getElementById('sessionUtilisedTimer');
+      if (tEl) tEl.textContent = `${h}:${m}:${s}`;
+    }
+  }
+  updateBannerClock();
+  setInterval(updateBannerClock, 1000);
+
+  function startSessionCounter() {
+    sessionStartMs = Date.now();
+    document.getElementById('sessionTimerWrap').classList.remove('hidden');
+    updateBannerClock();
+  }
+
+  // ---------- #3 SINGLE-ACTION BUSY LOCK (Disable/Grey Other Buttons During Requests) ----------
+  let activeRequests = 0;
+  const _baseApiCall = apiCall;
+  apiCall = async function (payload, retry = true) {
+    activeRequests++;
+    document.body.classList.add('ui-busy');
+    try {
+      return await _baseApiCall(payload, retry);
+    } finally {
+      activeRequests = Math.max(0, activeRequests - 1);
+      if (activeRequests === 0) document.body.classList.remove('ui-busy');
+    }
+  };
+
+  // ---------- #4 LOGIN OVERLAY, WELCOME MESSAGE & FADE-AWAY CONFIRMATION ----------
+  function showToast(msg, durationMs = 3500) {
+    const t = document.getElementById('portalToast');
+    t.textContent = msg;
+    t.classList.add('show');
+    setTimeout(() => t.classList.remove('show'), durationMs);
+  }
+
+  doLogin = async function (forceLogin = false) {
+    const userInput = document.getElementById('loginUser').value.trim();
+    const passInput = document.getElementById('loginPass').value;
+    if (!userInput || !passInput) return alert('Please enter username and password.');
+
+    const overlay = document.getElementById('loginOverlay');
+    const titleEl = document.getElementById('loginWelcomeTitle');
+    const msgEl = document.getElementById('loginOverlayMsg');
+    titleEl.textContent = `Welcome, ${userInput}`;
+    msgEl.textContent = 'Signing you in... Please wait.';
+    overlay.classList.remove('hidden');
+
+    try {
+      const res = await apiCall({
+        action: 'login', username: userInput, password: passInput,
+        deviceMeta: getDeviceMeta(), forceLogin
+      });
+      if (res.sessionConflict) {
+        overlay.classList.add('hidden');
+        if (confirm('This account is already logged in on another device. Close the old session and sign in here?')) {
+          return doLogin(true);
+        }
+        return;
+      }
+
+      currentUser = res;
+      if (res.config) portalConfig = res.config;
+      titleEl.textContent = `Welcome, ${currentUser.fullName}`;
+      msgEl.textContent = 'Loading your dashboard...';
+
+      document.getElementById('authView').classList.add('hidden');
+      document.getElementById('navUser').classList.remove('hidden');
+      document.getElementById('userBadge').textContent = `${currentUser.fullName} (${currentUser.studentId})`;
+
+      if (currentUser.role === 'ADMIN') {
+        lastAdminData = currentUser.metrics;
+        document.getElementById('roleSwitchBtn').classList.remove('hidden');
+        document.getElementById('adminView').classList.remove('hidden');
+        renderAdminMetrics(currentUser.metrics);
+        renderAdminFlags();
+      } else {
+        document.getElementById('studentView').classList.remove('hidden');
+        renderStudentMetrics(currentUser.metrics);
+        flushOfflineQueue();
+        restoreExamDraftIfAny();
+      }
+
+      startSessionCounter();
+      resetIdleTimer();
+      overlay.classList.add('hidden');
+      showToast(`Welcome, ${currentUser.fullName}! You have successfully logged in.`);
+    } catch (e) {
+      overlay.classList.add('hidden');
+      alert(e.message);
+    }
+  };
+
+  // ---------- #5 5-MINUTE INACTIVITY AUTO-LOGOUT WITH 10-SECOND WARNING (ALL ROLES) ----------
+  const IDLE_LIMIT_MS = 5 * 60 * 1000; // 5 minutes
+  let idleWarnInterval = null, idleSecondsLeft = 10, idleModalOpen = false;
+
+  function resetIdleTimer() {
+    if (!currentUser || idleModalOpen) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(showIdleWarning, IDLE_LIMIT_MS);
+  };
+
+  function showIdleWarning() {
+    if (!currentUser) return;
+    idleModalOpen = true;
+    idleSecondsLeft = 10;
+    document.getElementById('idleCountdown').textContent = idleSecondsLeft;
+    document.getElementById('idleWarnModal').classList.remove('hidden');
+
+    clearInterval(idleWarnInterval);
+    idleWarnInterval = setInterval(() => {
+      idleSecondsLeft--;
+      document.getElementById('idleCountdown').textContent = idleSecondsLeft;
+      if (idleSecondsLeft <= 0) {
+        clearInterval(idleWarnInterval);
+        saveAndAutoLogout();
+      }
+    }, 1000);
+  }
+
+  function stayLoggedIn() {
+    clearInterval(idleWarnInterval);
+    idleModalOpen = false;
+    document.getElementById('idleWarnModal').classList.add('hidden');
+    resetIdleTimer();
+  }
+
+  async function saveAndAutoLogout() {
+    clearInterval(idleWarnInterval);
+    idleModalOpen = false;
+    document.getElementById('idleWarnModal').classList.add('hidden');
+    // Save active exam draft or work before logging out
+    if (examActive) saveDraftNow();
+    await logout();
+  }
+
+  ['mousemove', 'scroll', 'click', 'keydown', 'touchstart'].forEach(ev =>
+    document.addEventListener(ev, resetIdleTimer, { passive: true })
+  );
+
+  // ---------- #2 PRINT QUESTION PAPER / PAPER + KEY DIALOG WITH DROPDOWNS ----------
+  let pendingPrintWithKey = false;
+
+  function populatePrintSubjects() {
+    const subSet = new Set(STREAM_SUBJECTS.ALL);
+    (lastAdminData?.examSubjectBreakdown || []).forEach(r => { if (r.subject) subSet.add(r.subject); });
+    const sel = document.getElementById('printExamSubject');
+    sel.innerHTML = `<option value="ALL">All Available Subjects</option>` +
+      Array.from(subSet).sort().map(s => `<option value="${s}">${s}</option>`).join('');
+  }
+
+  generatePrintablePaper = function (withKey) {
+    pendingPrintWithKey = Boolean(withKey);
+    document.getElementById('printModalTitle').textContent = withKey
+      ? 'Print Question Paper + Answer Key'
+      : 'Print Question Paper';
+    document.getElementById('printExamType').value = 'ALL';
+    populatePrintSubjects();
+    document.getElementById('printExamSubject').value = 'ALL';
+    document.getElementById('printPaperModal').classList.remove('hidden');
+  };
+
+  function closePrintModal() {
+    document.getElementById('printPaperModal').classList.add('hidden');
+  }
+
+  async function confirmGeneratePrintablePaper() {
+    const examType = document.getElementById('printExamType').value;
+    const subject = document.getElementById('printExamSubject').value;
+    closePrintModal();
+    try {
+      const data = await apiCall({
+        action: 'getQuestions',
+        examType,
+        subject,
+        includeLocked: true,
+        includeAnswers: pendingPrintWithKey
+      });
+      if (!data.questions.length) return alert('No questions found for this selection.');
+
+      const title = `${examType === 'ALL' ? 'All Exams' : examType} — ${subject === 'ALL' ? 'All Subjects' : subject}`;
+      const w = window.open('', '_blank');
+      w.document.write(`
+        <html><head><title>${title}</title>
+        <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+        <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"><\/script>
+        <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],throwOnError:false});"><\/script>
+        <style>
+          body{font-family:Segoe UI,sans-serif;padding:24px;color:#111;}
+          .q{margin-bottom:16px;page-break-inside:avoid;border-bottom:1px solid #e2e8f0;padding-bottom:10px;}
+          .key{margin-top:6px;background:#dcfce7;padding:6px 10px;border-radius:4px;font-size:13px;}
+          @media print{.np{display:none;}}
+        </style></head><body>
+        <button class="np" onclick="window.print()" style="padding:8px 14px;margin-bottom:14px;">Print / Save PDF</button>
+        <h2>${title} ${pendingPrintWithKey ? '(Question Paper + Answer Key)' : '(Question Paper)'}</h2>
+        ${data.questions.map((q, i) => `
+          <div class="q">
+            <div><strong>Q${i + 1}.</strong> [${q.examType} • ${q.subject}] ${q.text}</div>
+            ${q.questionType === 'NUMERICAL' ? '<div style="margin-top:4px;"><em>(Numerical Answer Type)</em></div>' : `<div style="margin-top:4px;">A) ${q.options.A} &nbsp;&nbsp; B) ${q.options.B} &nbsp;&nbsp; C) ${q.options.C} &nbsp;&nbsp; D) ${q.options.D}</div>`}
+            ${pendingPrintWithKey ? `<div class="key"><strong>Answer:</strong> ${q.correctAnswer || 'N/A'}${q.explanation ? ` &nbsp;|&nbsp; <strong>Explanation:</strong> ${q.explanation}` : ''}</div>` : ''}
+          </div>
+        `).join('')}
+        </body></html>
+      `);
+      w.document.close();
+    } catch (e) {
+      alert(e.message);
+    }
   }
   </script>
 </body>
